@@ -1,7 +1,5 @@
-# Builds the downloads on every push to main and publishes them as a GitHub release
-# v<__version__> (replaced in place while the version stays the same):
-#   ShramkoGogglesLink-Setup-<version>.exe   Windows single-file program (PyInstaller)
-#   ShramkoGogglesLink-<version>.zip         source + goggles-bridge, for macOS (scripts/run_mac.command)
+# Build and publish the macOS source bundle from this fork.
+# Windows installers are built and published by the upstream maintainer.
 # Part of Shramko Goggles Link (AGPL-3.0-or-later).
 name: release
 
@@ -14,75 +12,17 @@ permissions:
   contents: write
 
 jobs:
-  windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Python packages
-        run: python -m pip install "pyinstaller>=6,<7" "pyusb>=1.2.1" pillow
-
-      - name: goggles-bridge at the pinned commit
-        shell: pwsh
-        run: |
-          $c = 'b307f4d08f3c361a5b823094d487328dd7d08738'
-          git clone -q https://github.com/Ammaar-Alam/goggles-bridge.git _upstream/goggles-bridge
-          git -C _upstream/goggles-bridge checkout -q --detach $c
-
-      - name: ffmpeg and adb to bundle
-        shell: pwsh
-        run: |
-          $t = Join-Path $env:RUNNER_TEMP 'tools'
-          New-Item -ItemType Directory -Force $t | Out-Null
-          # GPL build: NVENC, AMF, QSV, x264, Desktop Duplication and Graphics Capture
-          Invoke-WebRequest https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip -OutFile "$t\ff.zip"
-          Expand-Archive "$t\ff.zip" "$t\ff"
-          $ff = (Get-ChildItem "$t\ff" -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName
-          Invoke-WebRequest https://dl.google.com/android/repository/platform-tools-latest-windows.zip -OutFile "$t\pt.zip"
-          Expand-Archive "$t\pt.zip" $t
-          & $ff -hide_banner -encoders | Select-String 'h264_(nvenc|amf|qsv)|libx264'
-          "SHRAMKO_FFMPEG=$ff" >> $env:GITHUB_ENV
-          "SHRAMKO_ADB_DIR=$t\platform-tools" >> $env:GITHUB_ENV
-
-      - name: Build the .exe
-        shell: pwsh
-        run: |
-          $env:SHRAMKO_PY = 'python'
-          ./scripts/build_onefile.ps1
-
-      - name: Smoke test
-        shell: pwsh
-        run: |
-          $exe = Get-ChildItem installer-out/onefile-dist/ShramkoGogglesLink-Setup-*.exe | Select-Object -First 1
-          & $exe.FullName --version
-          if ($LASTEXITCODE -ne 0) { throw '--version failed' }
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows
-          path: installer-out/onefile-dist/ShramkoGogglesLink-Setup-*.exe
-
   publish:
-    needs: windows
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/download-artifact@v4
-        with:
-          name: windows
-          path: out
-
-      - name: Version and macOS / source zip
+      - name: Version and macOS source zip
         run: |
-          ver=$(sed -n "s/^__version__ = '\([0-9.]*\)'.*/\1/p" shramko_goggles_link.py)
+          ver=$(sed -n "s/^__version__ = '\\([0-9.]*\\)'.*/\\1/p" shramko_goggles_link.py)
           echo "VER=$ver" >> "$GITHUB_ENV"
           name=ShramkoGogglesLink-$ver
-          mkdir -p stage
+          mkdir -p stage out
           git archive --format=tar --prefix="$name/" HEAD | tar -x -C stage
           git clone -q https://github.com/Ammaar-Alam/goggles-bridge.git "stage/$name/_upstream/goggles-bridge"
           git -C "stage/$name/_upstream/goggles-bridge" checkout -q --detach b307f4d08f3c361a5b823094d487328dd7d08738
@@ -95,12 +35,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v$VER"
-          notes="Shramko Goggles Link $VER - DJI Goggles 3, Goggles 2, Goggles Integra.
+          notes="Shramko Goggles Link $VER - macOS source bundle for DJI Goggles 3, Goggles 2, and Goggles Integra.
 
-          - **Windows:** download ShramkoGogglesLink-Setup-$VER.exe and run it.
-          - **macOS:** download ShramkoGogglesLink-$VER.zip, unzip, then in Terminal: \`bash scripts/run_mac.command\`. Use a USB-A to USB-C cable.
+          - **macOS:** download ShramkoGogglesLink-$VER.zip, unzip, then in Terminal: `bash scripts/run_mac.command`. Use a USB-A to USB-C cable.
           - Goggles 2 / Integra: open More > DJI Virtual Flight on the goggles.
 
+          Windows installers are built and published by the upstream maintainer.
           Built from ${GITHUB_SHA::7}. SHA-256 sums in SHA256SUMS.txt."
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" out/* --clobber
