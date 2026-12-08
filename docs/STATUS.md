@@ -23,6 +23,31 @@ Updated: 2026-11-30, version 1.3.0 (source; the published installer is still 1.2
 - Checked offline: launcher flow for Goggles 2 (handshake id and V1 probe) and Goggles 3 (enable), Mac pipeline pick with and without Xcode tools, sender self-test (x264). **Not checked on a Mac or with goggles on a Mac.**
 - Also fixed: `eyepiece-pc/selftest.py` (crashed on missing `encoder` / `on_goggles_log`; looked only for `ffprobe.exe`).
 
+## Analog in (experimental) - route 3 of shramko-analog-fpv-link
+
+The Eyepiece sender can take a **5.8 GHz analog receiver / AV-to-USB capture device** instead of the PC
+screen: `python eyepiece-pc/eyepiece_pc.py --source analog` (device auto-picked, or `--analog-device 0`
+on macOS / `--analog-device "USB Video"` on Windows). The analog 4:3 480p picture is fitted into 1080p
+and goes through the **same strict Eyepiece encoder** (1 ref, no B-frames, Annex-B AUD, keyint 30), so a
+rooted Goggles 3 shows it exactly like the PC screen.
+
+This is **route 3** ("feed analog into the existing Goggles Link bridge through a small USB receiver") of
+[AndriiShramko/shramko-analog-fpv-link](https://github.com/AndriiShramko/shramko-analog-fpv-link). It needs
+root on the goggles (temporary, clears on reboot) - unlike the stock-goggles phone app for Goggles 2. The
+project's routes 1-2 (the goggles' own radio as an SDR) stay blocked and out of scope: no authorized raw-I/Q
+channel, the rate is too high for USB, and the signed-firmware check is not to be bypassed.
+
+- **Checked offline:** the analog ffmpeg command builds with the Eyepiece encoder settings for
+  videotoolbox (macOS) and dshow/x264 (Windows); the loopback sender self-test still passes.
+- **Not checked yet:** on a Mac with a real receiver, and on real Goggles 3. macOS (avfoundation) is this
+  side's part; Windows (dshow) is Andrii's and is written but unrun here.
+- **Launcher:** `python shramko_goggles_link.py --analog` (optionally `--analog-device 0`) deploys to a
+  rooted Goggles 3 and streams the receiver instead of the screen (no head tracking). Auto-picks the device.
+- **Raspberry Pi box (no laptop):** `bash scripts/run_pi.sh` on a Pi 4 - V4L2 receiver input, x264 1080p30
+  with the Eyepiece settings, deploy + stream to a rooted Goggles 3. See [docs/PI.md](PI.md). Offline-checked;
+  not yet run on a real Pi + receiver + Goggles 3.
+- **Next:** try it on a Mac or a Pi with a real receiver and real Goggles 3; measure the delay.
+
 ## 1.3.0: Goggles 2 / Integra path (experimental)
 
 - The launcher tells the models apart: the Goggles 3 handshake answer (`id="zv90x"`), and when that gets no answer, a read-only V1 heartbeat + identity exchange (`E3T ZV900` / `ZV901`). The simulator-mode command is not part of the probe.

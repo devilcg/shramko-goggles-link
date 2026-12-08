@@ -20,6 +20,7 @@ Usage:
 
 Part of Shramko Goggles Link (AGPL-3.0-or-later).
 """
+import re
 import argparse
 import os
 import shutil
@@ -39,10 +40,15 @@ from _paths import bundled_exe  # noqa: E402
 
 WIDTH, HEIGHT = 1920, 1080
 MAC = sys.platform == 'darwin'
-ENCODERS = ['h264_videotoolbox', 'libx264'] if MAC else ['h264_nvenc', 'h264_amf', 'h264_qsv', 'libx264']
+LINUX = sys.platform.startswith('linux')
+# Raspberry Pi / Linux: x264 on the processor. (The Pi's hardware encoder h264_v4l2m2m can't be told the
+# Eyepiece constraints - 1 ref, 4-bit frame_num - so it stays out until checked on live goggles.)
+ENCODERS = (['h264_videotoolbox', 'libx264'] if MAC else
+            ['libx264'] if LINUX else
+            ['h264_nvenc', 'h264_amf', 'h264_qsv', 'libx264'])
 ENCODER_NAMES = {'h264_nvenc': 'NVIDIA', 'h264_amf': 'AMD', 'h264_qsv': 'Intel', 'libx264': 'processor (x264)',
                  'h264_videotoolbox': 'Apple VideoToolbox'}
-CAPTURES = ['avfoundation'] if MAC else ['ddagrab', 'gdigrab']
+CAPTURES = ['avfoundation'] if MAC else [] if LINUX else ['ddagrab', 'gdigrab']
 SOFTWARE_FPS = 60          # x264 on the processor: 60 frames per second is what most PCs keep up with
 FFMPEG_CANDIDATES = [
     bundled_exe('ffmpeg.exe'),        # frozen build: ffmpeg.exe next to the app; None in dev
@@ -112,8 +118,61 @@ def _encoder_args(encoder, fps, mbit, keyframe_s):
     raise ValueError('unknown encoder %r' % encoder)
 
 
+def list_video_devices(ffmpeg):
+    """(id, name) of the PC's video capture devices. id: the avfoundation index (macOS) or the
+    dshow name (Windows). The screen grabbers are left out."""
+    if LINUX:
+        import glob
+        out = []
+        for dev in sorted(glob.glob('/dev/video*')):
+            # a capture device reports a video-capture format; skip metadata/output nodes
+            r = subprocess.run([ffmpeg, '-hide_banner', '-f', 'v4l2', '-list_formats', 'all', '-i', dev],
+                               capture_output=True)
+            if b'Raw' in r.stderr or b'Compressed' in r.stderr or b'video_size' in r.stderr:
+                out.append((dev, dev))
+        return out
+    if MAC:
+        cmd = [ffmpeg, '-hide_banner', '-f', 'avfoundation', '-list_devices', 'true', '-i', '']
+    else:
+        cmd = [ffmpeg, '-hide_banner', '-f', 'dshow', '-list_devices', 'true', '-i', 'dummy']
+    err = subprocess.run(cmd, capture_output=True, creationflags=NO_WINDOW).stderr.decode('utf-8', 'replace')
+    out, video = [], False
+    for line in err.splitlines():
+        if MAC:
+            if 'AVFoundation video devices' in line:
+                video = True; continue
+            if 'AVFoundation audio devices' in line:
+                video = False; continue
+            m = re.search(r'\[(\d+)\]\s+(.+)$', line) if video else None
+            if m and not m.group(2).startswith('Capture screen'):
+                out.append((m.group(1), m.group(2).strip()))
+        else:
+            m = re.search(r'"(.+)"\s+\(video\)', line)
+            if m:
+                out.append((m.group(1), m.group(1)))
+    return out
+
+
+def pick_analog_device(ffmpeg, want=None):
+    """The analog receiver / capture stick to use. `want` wins if given (an index or a name);
+    otherwise the first video device that isn't the screen."""
+    devices = list_video_devices(ffmpeg)
+    if want:
+        for did, name in devices:
+            if want == did or want.lower() in name.lower():
+                return did, name
+        return want, want          # trust what the user passed, even if not listed
+    if not devices:
+        if LINUX:
+            raise SystemExit('No /dev/video* capture device. Plug in the receiver / capture stick, '
+                             'check `ls /dev/video*`, or pass --analog-device /dev/videoN.')
+        raise SystemExit('No analog capture device found. Plug in the receiver / capture stick, '
+                         'or pass --analog-device.')
+    return devices[0]
+
+
 def encoder_command(ffmpeg, source, fps, mbit, display, keyframe_s, frames=0,
-                    encoder='h264_nvenc', capture='ddagrab', out='pipe:1'):
+                    encoder='h264_nvenc', capture='ddagrab', out='pipe:1', device=None):
     """Full ffmpeg command: grab the screen, fit it into 1920x1080, encode, write raw H.264."""
     fit = ('scale=%d:%d:force_original_aspect_ratio=decrease:flags=fast_bilinear,'
            'pad=%d:%d:(ow-iw)/2:(oh-ih)/2,format=nv12' % (WIDTH, HEIGHT, WIDTH, HEIGHT))
@@ -121,6 +180,18 @@ def encoder_command(ffmpeg, source, fps, mbit, display, keyframe_s, frames=0,
     if source == 'test':
         cmd += ['-re', '-f', 'lavfi', '-i', 'testsrc2=size=%dx%d:rate=%d' % (WIDTH, HEIGHT, fps),
                 '-vf', 'format=nv12']
+    elif source == 'analog':
+        # An analog receiver / AV-to-USB capture device (UVC): 4:3 480p, fitted into 1080p with
+        # black bars at the sides. The strict Eyepiece encoder settings below are reused unchanged.
+        if MAC:
+            cmd += ['-f', 'avfoundation', '-framerate', '30', '-i', '%s:none' % device]
+        elif LINUX:
+            # Raspberry Pi / Linux: a V4L2 capture node, e.g. /dev/video0
+            cmd += ['-f', 'v4l2', '-framerate', '30', '-i', device or '/dev/video0']
+        else:
+            # Windows (dshow): Andrii's side, not yet run on real goggles here
+            cmd += ['-f', 'dshow', '-rtbufsize', '64M', '-framerate', '30', '-i', 'video=%s' % device]
+        cmd += ['-vf', fit]
     elif capture == 'avfoundation':
         # macOS screen; needs Screen Recording permission for the terminal (System Settings >
         # Privacy & Security). Retina screens are scaled on the GPU for VideoToolbox.
@@ -147,10 +218,10 @@ def encoder_command(ffmpeg, source, fps, mbit, display, keyframe_s, frames=0,
     return cmd + ['-f', 'h264', out]
 
 
-def probe(ffmpeg, source, capture, encoder, fps, display):
+def probe(ffmpeg, source, capture, encoder, fps, display, device=None):
     """Encode a few real frames with this grabber + encoder. Returns (ok, last error lines)."""
     cmd = encoder_command(ffmpeg, source, fps, 20, display, 1, frames=6, encoder=encoder, capture=capture,
-                          out='null')
+                          out='null', device=device)
     try:
         r = subprocess.run(cmd, capture_output=True, timeout=25, creationflags=NO_WINDOW)
     except subprocess.TimeoutExpired:
@@ -161,17 +232,19 @@ def probe(ffmpeg, source, capture, encoder, fps, display):
     return r.returncode == 0, ' | '.join(err.splitlines()[-3:])
 
 
-def working_pipelines(ffmpeg, source, display, want_encoder=None, want_capture=None, log=print):
+def working_pipelines(ffmpeg, source, display, want_encoder=None, want_capture=None, log=print, device=None):
     """Yield (capture, encoder) pairs that really produce frames on this PC, best first."""
     encoders = [want_encoder] if want_encoder else ENCODERS
     captures = [want_capture] if want_capture else CAPTURES
     if source == 'test':
         captures = ['test']
+    elif source == 'analog':
+        captures = ['analog']
     found = False
     for capture in captures:
         for encoder in encoders:
-            fps = SOFTWARE_FPS if encoder == 'libx264' else 100
-            ok, err = probe(ffmpeg, source, capture, encoder, fps, display)
+            fps = 30 if source == 'analog' else (SOFTWARE_FPS if encoder == 'libx264' else 100)
+            ok, err = probe(ffmpeg, source, capture, encoder, fps, display, device=device)
             log('  try %-8s + %-10s: %s' % (capture, encoder, 'ok' if ok else 'no (%s)' % (err[:160] or 'failed')))
             if ok:
                 found = True
@@ -234,7 +307,8 @@ def session(args, ffmpeg, capture, encoder, fps):
     goggles never displayed a frame), shown, sent, seconds, err.
     """
     cmd = encoder_command(ffmpeg, args.source, fps, args.mbit, args.display, args.keyframe_seconds,
-                          frames=args.frames, encoder=encoder, capture=capture)
+                          frames=args.frames, encoder=encoder, capture=capture,
+                          device=getattr(args, 'analog_device', None))
     try:
         sock = socket.create_connection((args.host, args.port), timeout=10)
     except OSError as e:
@@ -313,7 +387,12 @@ def run(args, log=print):
     """Keep the picture in the goggles: pick a working pipeline, restart it when capture stops."""
     ffmpeg = find_ffmpeg(args.ffmpeg)
     log('Choosing how to grab and encode the screen on this PC...')
-    pipelines = working_pipelines(ffmpeg, args.source, args.display, args.encoder, args.capture, log=log)
+    if args.source == 'analog' and not getattr(args, 'analog_device', None):
+        did, name = pick_analog_device(ffmpeg, None)
+        args.analog_device = did
+        log('Analog input: %s' % name)
+    pipelines = working_pipelines(ffmpeg, args.source, args.display, args.encoder, args.capture, log=log,
+                                  device=getattr(args, 'analog_device', None))
     total = dict(sent=0, shown=0, sessions=0)
     tried = []
     for capture, encoder in pipelines:
@@ -364,7 +443,10 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser(description='Stream the PC screen into DJI Goggles 3 (Eyepiece).')
     p.add_argument('--host', default='127.0.0.1')
     p.add_argument('--port', type=int, default=ep.EP_PORT)
-    p.add_argument('--source', choices=('desktop', 'test'), default='desktop')
+    p.add_argument('--source', choices=('desktop', 'test', 'analog'), default='desktop',
+                   help="'analog' feeds a 5.8 GHz analog receiver / AV-to-USB capture device into the goggles")
+    p.add_argument('--analog-device', help='capture device for --source analog '
+                   '(macOS: avfoundation index, e.g. 0; Windows: dshow name). Auto-picked if omitted')
     p.add_argument('--display', type=int, default=0, help='monitor index (ddagrab / avfoundation "Capture screen N")')
     p.add_argument('--fps', type=int, default=0, choices=(0, 60, 75, 90, 100, 120),
                    help='0 = automatic (100 on a graphics card encoder, 60 on the processor)')

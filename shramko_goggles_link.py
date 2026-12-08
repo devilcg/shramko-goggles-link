@@ -769,7 +769,17 @@ def main():
             pass
     log_only(environment_report())
     adb = deploy.Adb(deploy.find_adb())
-    stream_args = ['--source', 'desktop', '--keyframe-seconds', '1', '--headtrack', '--quiet']
+    # --analog: feed a 5.8 GHz analog receiver / AV-to-USB capture device instead of the PC screen
+    # (route 3 of shramko-analog-fpv-link). No head tracking for a plain video feed.
+    analog = '--analog' in argv or '--source' in argv and 'analog' in argv
+    if analog:
+        stream_args = ['--source', 'analog', '--keyframe-seconds', '1', '--quiet']
+        dev = next((argv[i + 1] for i, a in enumerate(argv)
+                    if a == '--analog-device' and i + 1 < len(argv)), None)
+        if dev:
+            stream_args += ['--analog-device', dev]
+    else:
+        stream_args = ['--source', 'desktop', '--keyframe-seconds', '1', '--headtrack', '--quiet']
     stream_args += [a for a in argv if a.startswith('--encoder') or a.startswith('--capture')
                     or a.startswith('--fps') or a.startswith('--frames')]
     args = eyepiece_pc.parse_args(stream_args)
@@ -783,7 +793,8 @@ def main():
 
     def on_picture(capture, encoder, fps, stats):
         say()
-        say('READY: the goggles are showing your screen (%d frames on their display so far).' % stats['shown'])
+        what = 'your analog video' if args.source == 'analog' else 'your screen'
+        say('READY: the goggles are showing %s (%d frames on their display so far).' % (what, stats['shown']))
         say('Put the goggles on. Leave this window open; close it or press Ctrl+C to stop.')
         say()
         log_only('picture confirmed: %s + %s at %d fps' % (capture, encoder, fps))
