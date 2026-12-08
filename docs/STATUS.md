@@ -9,9 +9,9 @@ Updated: 2026-11-30, version 1.3.0 (source; the published installer is still 1.2
 - Download (e-mail gate): https://drony-bydgoszcz.flyreelstudio.eu/en/dji-goggles/
 - 35 s demo: https://youtu.be/kaMC9F0RkKg
 
-**DJI Goggles Integra / Goggles 2:** built in 1.3.0, experimental - see below.
+**DJI Goggles 2:** confirmed working on macOS (2026-11-30, Intel MacBook Pro) - the picture shows in the goggles, smoothly. **Integra:** built, not yet run. See below.
 
-## 1.3.0: macOS (experimental)
+## 1.3.0: macOS (Goggles 2 confirmed; Goggles 3 experimental)
 
 - **Seen working live, 2026-11-30:** DJI Goggles 2 (firmware 01.11, identity `E3T ZV900 AC`) on an Intel MacBook Pro (Touch Bar, macOS 26.5.2, no Homebrew), USB-A to USB-C cable through a USB 2.0 hub. ScreenCaptureKit + VideoToolbox, 100 fps target, 20 Mbps; the picture shows in the goggles. Largest frame seen 333 KB (goggles-bridge reports freezes above ~65 KB on Windows) - watch for freezes on busy scenes.
 - Over USB-C to USB-C the Mac saw no device at all (`ioreg -p IOUSB` empty); with A to C the goggles appear as `e3t`.
@@ -20,7 +20,7 @@ Updated: 2026-11-30, version 1.3.0 (source; the published installer is still 1.2
 - USB: `goggles_usb` libusb-1.0 path, with Homebrew library lookup and read timeouts recognised on macOS (ETIMEDOUT is 60 there, libusb says "timed out") - before this every timeout looked like an unplug. Launcher: `reach_service_mode_posix` (no Windows driver handling).
 - Goggles 2 / Integra: goggles-bridge's ScreenCaptureKit helper, else AVFoundation + ffmpeg, VideoToolbox 20 Mbps (goggles-bridge's tested Mac settings).
 - Goggles 3: AVFoundation + `h264_videotoolbox` (AUD added with `h264_metadata`), x264 fallback. VideoToolbox cannot be told 1 reference frame / 4-bit `frame_num`; whether the goggles decode it is **unchecked** - if they show nothing, the sender moves on to x264, which is known to work.
-- Checked offline: launcher flow for Goggles 2 (handshake id and V1 probe) and Goggles 3 (enable), Mac pipeline pick with and without Xcode tools, sender self-test (x264). **Not checked on a Mac or with goggles on a Mac.**
+- **Goggles 2 on macOS is confirmed** (the live run above): the launcher, the USB link and the goggles-bridge Virtual Flight path work on a Mac, and the picture shows in the goggles, smoothly. Still checked only offline: the Goggles 3 enable/deploy flow on a Mac, and the x264 sender self-test.
 - Also fixed: `eyepiece-pc/selftest.py` (crashed on missing `encoder` / `on_goggles_log`; looked only for `ffprobe.exe`).
 
 ## Analog in (experimental) - route 3 of shramko-analog-fpv-link
@@ -55,7 +55,7 @@ channel, the rate is too high for USB, and the signed-firmware check is not to b
 - goggles-bridge talks to the goggles through our USB link (`orchestrator/bridge_goggles2.py`, `LinkTransport`), so the driver handling of 1.1.0 (new / old DJI driver, libusb-win32, WinUSB bound by the program, DJI Assistant closed) applies here too. goggles-bridge alone accepts only DJI driver 5.0.0.7.
 - Encoder: NVIDIA (NVENC) or AMD (AMF) with Graphics Capture or Desktop Duplication, whichever the bundled ffmpeg can test-encode. No Intel / processor fallback on this path, and no head tracking (Virtual Flight sends no pose).
 - Checked: `python scripts/simulate_goggles2.py` - model probe for ZV900 / ZV901 / ZV902, Virtual Flight closed then opened, simulator mode acknowledged, video packets sent, READY shown. All PASS.
-- **Not checked: real Goggles 2 or Integra.** goggles-bridge's author reports it live on Goggles 2 firmware 01.11 / 01.12 / 01.14 and Integra 01.09, with DJI driver 5.0.0.7. Whether the Goggles 3 handshake gets an answer from Goggles 2, and the WinUSB / old-driver links on Goggles 2, are untested.
+- **Goggles 2 confirmed on macOS** (2026-11-30, firmware 01.11, identity `E3T ZV900 AC`): the picture shows, smoothly, over the USB link. **Still untested:** Integra, and on Windows the WinUSB / old-driver links and whether the Goggles 3 handshake gets an answer from Goggles 2. goggles-bridge's author reports it live on Goggles 2 firmware 01.11 / 01.12 / 01.14 and Integra 01.09 with DJI driver 5.0.0.7.
 
 ## Why 1.2.0 exists
 
