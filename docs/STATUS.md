@@ -242,3 +242,29 @@ Experimental, off by default. Without a key the receiver starts as in 1.3.0 (no 
 - Installer: `powershell -ExecutionPolicy Bypass -File scripts\build_onefile.ps1` (PyInstaller, spec in `packaging/`). The version is written once, as `__version__` in `shramko_goggles_link.py`; the build puts it into the file name and the file properties.
 - Icon: `python packaging/icon/make_icon.py` draws `packaging/icon/shramko-goggles-link.ico` (16 to 256 px) and the 1024 px PNG.
 - From source: `python shramko_goggles_link.py`.
+
+## Analog in (experimental) - route 3 of shramko-analog-fpv-link
+
+The Eyepiece sender can take a **5.8 GHz analog receiver / AV-to-USB capture device** instead of the PC
+screen: `python eyepiece-pc/eyepiece_pc.py --source analog` (device auto-picked, or `--analog-device
+/dev/video0` on Linux, `--analog-device 0` on macOS, `--analog-device "USB Video"` on Windows). The analog
+4:3 ~480p picture is fitted into 1080p and goes through the **same strict Eyepiece encoder** (1 ref, no
+B-frames, Annex-B AUD, keyint 30), so a rooted Goggles 3 shows it exactly like the PC screen.
+
+This is **route 3** ("feed analog into the existing Goggles Link bridge through a small USB receiver") of
+[AndriiShramko/shramko-analog-fpv-link](https://github.com/AndriiShramko/shramko-analog-fpv-link). It needs
+root on the goggles (temporary, clears on reboot). The project's routes 1-2 (the goggles' own radio as an
+SDR) stay blocked and out of scope: no authorized raw-I/Q channel, the rate is too high for USB, and the
+signed-firmware check is not to be bypassed.
+
+- **Checked offline:** the analog ffmpeg command builds with the Eyepiece encoder settings for v4l2/x264
+  (Linux), avfoundation/videotoolbox (macOS) and dshow/x264 (Windows); the loopback sender self-test passes.
+- **Not checked yet:** on a Mac or a Pi with a real receiver, and on real Goggles 3. Linux (v4l2) and macOS
+  (avfoundation) are this side's part; Windows (dshow) is written but unrun here.
+- **Launcher:** `python shramko_goggles_link.py --analog` (optionally `--analog-device <dev>`) deploys to a
+  rooted Goggles 3 and streams the receiver instead of the screen (no head tracking). Auto-picks the device.
+- **Raspberry Pi box (no laptop):** `bash scripts/run_pi.sh` on a Pi 4 - V4L2 receiver input, x264 1080p30
+  with the Eyepiece settings, deploy + stream to a rooted Goggles 3. See [docs/PI.md](PI.md). Offline-checked;
+  not yet run on a real Pi + receiver + Goggles 3.
+- **Next:** try it on a Mac or a Pi with a real receiver and real Goggles 3; measure the delay.
+

@@ -76,6 +76,9 @@ ENCODER_NAMES = {'h264_nvenc': 'NVIDIA', 'h264_amf': 'AMD', 'h264_qsv': 'Intel',
 CAPTURES = ['avfoundation'] if IS_MAC else ['x11grab'] if IS_LINUX else ['ddagrab', 'gdigrab']
 SOFTWARE_FPS = 50          # x264 on the processor: 50 divides the ~100 Hz panel evenly and is what most PCs keep up with
 ALLOWED_FPS = (50, 100)    # the panel runs about 100 Hz: only 50 and 100 divide it evenly
+# route 3 of shramko-analog-fpv-link: the analog capture device for --source analog, chosen once in _run()
+# and read by encoder_command (one input per process, so a module value rather than threaded through probes).
+ANALOG_DEVICE = None
 
 
 def normalize_fps(fps):
@@ -580,6 +583,58 @@ FRAME_BT709 = ',setparams=color_primaries=bt709:color_trc=bt709'
 DEFAULT_FRAMING = 'annexb'
 
 
+def list_video_devices(ffmpeg):
+    """(id, name) of this PC's video capture devices. id: a V4L2 node (Linux), the avfoundation index
+    (macOS) or the dshow name (Windows). Screen grabbers are left out. (route 3)"""
+    if IS_LINUX:
+        import glob
+        out = []
+        for dev in sorted(glob.glob('/dev/video*')):
+            r = subprocess.run([ffmpeg, '-hide_banner', '-f', 'v4l2', '-list_formats', 'all', '-i', dev],
+                               capture_output=True)
+            if b'Raw' in r.stderr or b'Compressed' in r.stderr or b'video_size' in r.stderr:
+                out.append((dev, dev))
+        return out
+    if IS_MAC:
+        cmd = [ffmpeg, '-hide_banner', '-f', 'avfoundation', '-list_devices', 'true', '-i', '']
+    else:
+        cmd = [ffmpeg, '-hide_banner', '-f', 'dshow', '-list_devices', 'true', '-i', 'dummy']
+    err = subprocess.run(cmd, capture_output=True, creationflags=NO_WINDOW).stderr.decode('utf-8', 'replace')
+    out, video = [], False
+    for line in err.splitlines():
+        if IS_MAC:
+            if 'AVFoundation video devices' in line:
+                video = True; continue
+            if 'AVFoundation audio devices' in line:
+                video = False; continue
+            m = re.search(r'\[(\d+)\]\s+(.+)$', line) if video else None
+            if m and not m.group(2).startswith('Capture screen'):
+                out.append((m.group(1), m.group(2).strip()))
+        else:
+            m = re.search(r'"(.+)"\s+\(video\)', line)
+            if m:
+                out.append((m.group(1), m.group(1)))
+    return out
+
+
+def pick_analog_device(ffmpeg, want=None):
+    """The analog receiver / capture device to use. `want` (index or name) wins if given; else the first
+    video device that isn't the screen. (route 3)"""
+    devices = list_video_devices(ffmpeg)
+    if want:
+        for did, name in devices:
+            if want == did or want.lower() in name.lower():
+                return did, name
+        return want, want          # trust what the user passed, even if not listed
+    if not devices:
+        if IS_LINUX:
+            raise SystemExit('No /dev/video* capture device. Plug in the receiver / capture stick, '
+                             'check `ls /dev/video*`, or pass --analog-device /dev/videoN.')
+        raise SystemExit('No analog capture device found. Plug in the receiver / capture stick, '
+                         'or pass --analog-device.')
+    return devices[0]
+
+
 def encoder_command(ffmpeg, source, fps, mbit, display, keyframe_s, frames=0,
                     encoder='h264_nvenc', capture='ddagrab', out='pipe:1', zoom=1.0, x264_threads=1,
                     region=None, pan_port=0, gpu_path=False, owner_scale='', framing='annexb', stamp_epoch=0,
@@ -639,6 +694,18 @@ def encoder_command(ffmpeg, source, fps, mbit, display, keyframe_s, frames=0,
     elif source == 'test':
         cmd += ['-re', '-f', 'lavfi', '-i', 'testsrc2=size=%dx%d:rate=%d' % (WIDTH, HEIGHT, fps),
                 '-vf', stamp + 'format=nv12' + upload]
+    elif source == 'analog':
+        # route 3 of shramko-analog-fpv-link: a 5.8 GHz analog receiver / AV-to-USB capture device (UVC),
+        # 4:3 ~480p, fitted into 1080p (black side bars) and sent through the same strict Eyepiece encoder.
+        dev = ANALOG_DEVICE
+        if IS_MAC:
+            cmd += ['-f', 'avfoundation', '-framerate', '30',
+                    '-i', '%s:none' % ('0' if dev is None else dev), '-vf', stamp + fit]
+        elif IS_LINUX:
+            cmd += ['-f', 'v4l2', '-framerate', '30', '-i', dev or '/dev/video0', '-vf', stamp + fit]
+        else:
+            cmd += ['-f', 'dshow', '-rtbufsize', '64M', '-framerate', '30',
+                    '-i', 'video=%s' % dev, '-vf', stamp + fit]
     elif capture == PIPE360:
         raise ValueError('pipe360 needs the input arguments of the 360 player')
     elif capture == PIPEWIRE:
@@ -1043,6 +1110,10 @@ def working_pipelines(ffmpeg, source, display, want_encoder=None, want_capture=N
             raise StreamError('--capture sck requires macOS.')
         if source != 'test' and want_encoder not in (None, 'h264_videotoolbox'):
             raise StreamError('--capture sck requires --encoder h264_videotoolbox.')
+    if source == 'analog':
+        # route 3: analog walks the legacy per-capture list; the Windows capture backend knows only screen grabbers.
+        yield from _legacy_pipelines(ffmpeg, source, display, want_encoder, want_capture, log, failed, gpu_paths)
+        return
     backend = backend or _default_backend()
     if backend is None:
         yield from _legacy_pipelines(ffmpeg, source, display, want_encoder, want_capture, log, failed, gpu_paths)
@@ -1075,11 +1146,13 @@ def _legacy_pipelines(ffmpeg, source, display, want_encoder=None, want_capture=N
     captures = [want_capture] if want_capture else CAPTURES
     if source == 'test':
         captures = ['test']
+    elif source == 'analog':
+        captures = ['analog']
     found = False
     names = _adapter_names()
     for capture in captures:
         for encoder in encoders:
-            fps = SOFTWARE_FPS if encoder == 'libx264' else 100
+            fps = 30 if source == 'analog' else (SOFTWARE_FPS if encoder == 'libx264' else 100)
             if source != 'test' and not want_encoder and not encoder_possible(encoder, names):
                 log('  skip %-10s: no %s graphics adapter' % (encoder, ENCODER_VENDOR[encoder]))
                 continue
@@ -3233,6 +3306,11 @@ def _run(args, log=print):
     # web360: the browser window goes on the streamed monitor
     if getattr(args, 'web360', None):
         args.web360_monitor = web360_monitor_rect(args, analysis)
+    if args.source == 'analog':
+        global ANALOG_DEVICE
+        did, name = pick_analog_device(ffmpeg, getattr(args, 'analog_device', None))
+        ANALOG_DEVICE = did
+        log('Analog input: %s' % name)
     if getattr(args, 'play360', None) or getattr(args, 'world_screen', None) is not None:
         # contract 15: the 360 player (or --world) feeds the encoder; encoders are probed on ffmpeg's test picture
         args.headtrack = True
@@ -3458,7 +3536,12 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser(description='Stream the PC screen into DJI Goggles 3 (Eyepiece).')
     p.add_argument('--host', default='127.0.0.1')
     p.add_argument('--port', type=int, default=ep.EP_PORT)
-    p.add_argument('--source', choices=('desktop', 'test'), default='desktop')
+    p.add_argument('--source', choices=('desktop', 'test', 'analog'), default='desktop',
+                   help="'analog' feeds a 5.8 GHz analog receiver / AV-to-USB capture device into the "
+                        "goggles (route 3 of shramko-analog-fpv-link)")
+    p.add_argument('--analog-device', dest='analog_device', default=None,
+                   help='capture device for --source analog (Linux: /dev/videoN; macOS: avfoundation '
+                        'index, e.g. 0; Windows: dshow name). Auto-picked if omitted')
     p.add_argument('--display', type=int, default=None,
                    help='capture this ddagrab output / avfoundation screen as is (old option; --monitor wins; '
                         'without both: the primary monitor)')

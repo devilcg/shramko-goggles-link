@@ -172,6 +172,7 @@ FLAGS = {'--selfcheck', '--restore-usb', '--version', '--about', '--scan-report'
          '--list-monitors', '--tune-full', '--tuning-json',   # T2 contract 9: passed on to the sender as they are
          '--match-display',               # train 1.6.2 (u162-res): the captured monitor runs 1920x1080 while streaming
          '--no-match-display',            # 1.6.4 (u164-res): keep the monitor mode (the switch is on by default)
+         '--analog',                      # route 3: feed an analog receiver / AV-to-USB device instead of the screen
          '--gui', '--cli'}                # train GUI: no options or --gui = the window (Windows), --cli = the console
 GUI_FLAG, CLI_FLAG = '--gui', '--cli'
 BUTTONS_FLAG = '--goggles-buttons'
@@ -187,13 +188,14 @@ REPORT_FLAGS = ('--list-monitors', '--tuning-json')     # answer and exit: no go
 PLAY360_FLAGS = ('--play360', '--fov360', '--predict360-ms')   # contract 15 (t5-a stage 5): the 360 player
 # u164-q Q3c: tester options of the encoder (keyframe period, VBV buffer); defaults unchanged, Goggles 3 path only
 ENCODER_TEST_FLAGS = ('--keyframe-interval', '--vbv-ms')
-STREAM_VALUE_FLAGS = ('--preset', '--monitor', '--latprobe', '--latprobe-dir', '--framing',
+STREAM_VALUE_FLAGS = ('--preset', '--monitor', '--latprobe', '--latprobe-dir', '--framing', '--analog-device',
                       *PLAY360_FLAGS, *ENCODER_TEST_FLAGS)   # also "--name value"
 VALUE_FLAGS = {'--goggles', *STREAM_VALUE_FLAGS}
 STREAM_PREFIXES = ('--encoder', '--capture', '--fps', '--frames', '--idle-minutes',
                    '--x264-threads',      # passed on as --name=value; --x264-threads: 1.3.1 contract 3 (lane c)
                    '--preset', '--monitor', '--framing',   # T2 contract 9 (t2-b stage 8); --framing: t2-a
                    '--latprobe', '--latprobe-dir',   # contract 14 probe mode
+                   '--analog-device',                # route 3: --source analog capture device
                    *PLAY360_FLAGS, *ENCODER_TEST_FLAGS)
 # web360: lane t3-a stage 4, a 360 video site in our own browser; bare `--web360` = deovr (stream_options)
 WEB360_FLAGS = ('--web360', '--web360-fov', '--web360-hook',
@@ -353,7 +355,7 @@ def stream_options(argv):
         k += 1
     if MATCH_DISPLAY_FLAG in out and NO_MATCH_DISPLAY_FLAG in out:
         raise SystemExit(f'{MATCH_DISPLAY_FLAG} and {NO_MATCH_DISPLAY_FLAG} cannot be combined: nothing was started')
-    if (MATCH_DISPLAY_FLAG not in out and NO_MATCH_DISPLAY_FLAG not in out
+    if (MATCH_DISPLAY_FLAG not in out and NO_MATCH_DISPLAY_FLAG not in out and '--analog' not in argv
             and not any(o.startswith((WEB360_FLAGS[0], '--play360')) for o in out)):
         out.append(MATCH_DISPLAY_AUTO)      # u164-res: on by default (the sender applies the condition)
     # web360 (chat 21): the 360 site's options reach the sender only together with --web360
@@ -545,6 +547,10 @@ def usage():
             '  --restore-usb             undo the USB driver change on this PC\n'
             '  --once                    do not wait for the goggles again after the picture ends\n'
             '  --encoder=, --capture=, --fps=, --frames=   stream options\n'
+            '  --analog                  feed a 5.8 GHz analog receiver / AV-to-USB capture device into\n'
+            '                            the goggles instead of the screen (route 3; rooted Goggles 3)\n'
+            '  --analog-device=<dev>     capture device for --analog (Linux /dev/videoN, macOS index,\n'
+            '                            Windows dshow name); auto-picked if omitted\n'
             '  --x264-threads=<n>        processor encoder only: 1 (default) = one slice per frame;\n'
             '                            more is faster on a weak PC but may break the picture\n'
             '  --no-match-display        keep the monitor mode while streaming; without it a monitor larger\n'
@@ -1736,7 +1742,12 @@ def main(argv=None, hooks=None):
         import notices
         say(notices.BUTTONS_EXPERIMENTAL.replace('{issues}', ISSUES).rstrip())
         log_only('goggles buttons: on (--goggles-buttons, bridge -b)')
-    stream_args = ['--source', 'desktop', '--keyframe-seconds', '1', '--headtrack', '--quiet']
+    # --analog (route 3 of shramko-analog-fpv-link): feed a 5.8 GHz analog receiver / AV-to-USB capture
+    # device instead of the PC screen. A plain video feed, so no head tracking.
+    if '--analog' in argv:
+        stream_args = ['--source', 'analog', '--keyframe-seconds', '1', '--quiet']
+    else:
+        stream_args = ['--source', 'desktop', '--keyframe-seconds', '1', '--headtrack', '--quiet']
     stream_args += options
     args = eyepiece_pc.parse_args(stream_args)
     args.play360_info = play360_info     # contract 15: the sender does not probe the file again
@@ -1758,7 +1769,8 @@ def main(argv=None, hooks=None):
     def on_picture(capture, encoder, fps, stats):
         sampler_start()                  # d1.3: foreground sampler with the stream, memory only
         say()
-        say('READY: the goggles are showing your screen (%d frames on their display so far).' % stats['shown'])
+        what = 'your analog video' if args.source == 'analog' else 'your screen'
+        say('READY: the goggles are showing %s (%d frames on their display so far).' % (what, stats['shown']))
         say(READY_STOP_BUTTONS if BUTTONS_FLAG in argv else READY_STOP)
         say()
         log_only('picture confirmed: %s + %s at %d fps' % (capture, encoder, fps))
